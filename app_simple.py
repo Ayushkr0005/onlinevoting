@@ -192,9 +192,10 @@ def register():
         
         try:
             cursor.execute('''
-                INSERT INTO users (name, username, password_hash, face_encoding)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO users (name, username, password_hash, face_encoding, has_voted)
+                VALUES (?, ?, ?, ?, FALSE)
             ''', (name, username, password_hash, face_encoding))
+            
             conn.commit()
             flash('Registration successful! Please login.', 'success')
             return redirect(url_for('login'))
@@ -337,6 +338,30 @@ def submit_vote():
     finally:
         conn.close()
 
+@app.route('/clear-votes', methods=['POST'])
+def clear_votes():
+    if 'admin_id' not in session:
+        return jsonify({'success': False, 'message': 'Admin access required'})
+    
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    try:
+        # Clear all votes
+        cursor.execute('DELETE FROM votes')
+        
+        # Reset all users' has_voted status
+        cursor.execute('UPDATE users SET has_voted = FALSE')
+        
+        conn.commit()
+        
+        return jsonify({'success': True, 'message': 'All votes have been cleared successfully!'})
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': 'Error clearing votes'})
+    finally:
+        conn.close()
+
 @app.route('/vote-success')
 def vote_success():
     if 'user_id' not in session:
@@ -396,21 +421,27 @@ def admin_dashboard():
     cursor = conn.cursor()
     
     # Get statistics
-    cursor.execute('SELECT COUNT(*) as total_users FROM users')
-    total_users = cursor.fetchone()['total_users']
+    cursor.execute('SELECT COUNT(*) as count FROM users')
+    total_users = cursor.fetchone()['count']
     
-    cursor.execute('SELECT COUNT(*) as total_votes FROM votes')
-    total_votes = cursor.fetchone()['total_votes']
+    cursor.execute('SELECT COUNT(*) as count FROM votes')
+    total_votes = cursor.fetchone()['count']
     
-    cursor.execute('SELECT COUNT(*) as total_candidates FROM candidates')
-    total_candidates = cursor.fetchone()['total_candidates']
+    cursor.execute('SELECT COUNT(*) as count FROM candidates')
+    total_candidates = cursor.fetchone()['count']
     
-    # Get candidates with vote counts and all details
+    # Calculate voter turnout percentage
+    voter_turnout = round((total_votes / total_users * 100) if total_users > 0 else 0, 1)
+    
+    # Get candidates with vote counts
     cursor.execute('''
-        SELECT c.id, c.name, c.party, c.photo_path, c.description, c.symbol, COUNT(v.id) as vote_count
+        SELECT c.*, COALESCE(vote_counts.vote_count, 0) as vote_count
         FROM candidates c
-        LEFT JOIN votes v ON c.id = v.candidate_id
-        GROUP BY c.id, c.name, c.party, c.photo_path, c.description, c.symbol
+        LEFT JOIN (
+            SELECT candidate_id, COUNT(*) as vote_count
+            FROM votes
+            GROUP BY candidate_id
+        ) vote_counts ON c.id = vote_counts.candidate_id
         ORDER BY vote_count DESC
     ''')
     candidates = cursor.fetchall()
@@ -421,6 +452,7 @@ def admin_dashboard():
                          total_users=total_users,
                          total_votes=total_votes,
                          total_candidates=total_candidates,
+                         voter_turnout=voter_turnout,
                          candidates=candidates)
 
 @app.route('/add-candidate', methods=['POST'])
